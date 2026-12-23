@@ -1,0 +1,112 @@
+name: Build Luxury Gifts APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v4
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.24.5'
+          channel: 'stable'
+          cache: true
+
+      - name: Generate Android platform files
+        run: |
+          flutter create --platforms=android --org com.bashar --project-name luxury_gifts .
+          rm -rf test
+
+      - name: Copy custom Kotlin MainActivity and FileProvider config
+        run: |
+          mkdir -p android/app/src/main/kotlin/com/bashar/luxurygifts
+          cp android_custom/MainActivity.kt android/app/src/main/kotlin/com/bashar/luxurygifts/MainActivity.kt
+          mkdir -p android/app/src/main/res/xml
+          cp android_custom/file_paths.xml android/app/src/main/res/xml/file_paths.xml
+
+      - name: Configure AndroidManifest.xml (permissions, FileProvider, WhatsApp queries, app label)
+        run: |
+          python3 - << 'EOF'
+          import os
+          manifest_path = "android/app/src/main/AndroidManifest.xml"
+          with open(manifest_path, "r", encoding="utf-8") as f:
+              content = f.read()
+
+          permissions = '''    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.CAMERA" />
+'''
+          if "android.permission.INTERNET" not in content:
+              content = content.replace("<application", permissions + "    <application", 1)
+
+          content = content.replace('android:label="luxury_gifts"', 'android:label="متجر الهدايا الفخمة"')
+
+          provider_xml = '''        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+    </application>'''
+          if "androidx.core.content.FileProvider" not in content:
+              content = content.replace("</application>", provider_xml, 1)
+
+          queries_xml = '''    <queries>
+        <package android:name="com.whatsapp" />
+        <package android:name="com.whatsapp.w4b" />
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="https" />
+        </intent>
+    </queries>
+</manifest>'''
+          if "com.whatsapp" not in content:
+              content = content.replace("</manifest>", queries_xml, 1)
+
+          with open(manifest_path, "w", encoding="utf-8") as f:
+              f.write(content)
+          EOF
+
+      - name: Update Kotlin package in MainActivity path cleanup
+        run: |
+          # Ensure build.gradle has matching namespace/applicationId and minSdk 21
+          python3 - << 'EOF'
+          for path in ["android/app/build.gradle", "android/app/build.gradle.kts"]:
+              if os.path.exists(path):
+                  with open(path, "r", encoding="utf-8") as f:
+                      c = f.read()
+                  c = c.replace('minSdk = flutter.minSdkVersion', 'minSdk = 21')
+                  c = c.replace('minSdkVersion flutter.minSdkVersion', 'minSdkVersion 21')
+                  c = c.replace('com.bashar.luxury_gifts', 'com.bashar.luxurygifts')
+                  with open(path, "w", encoding="utf-8") as f:
+                      f.write(c)
+          EOF
+
+      - name: Get Flutter packages
+        run: flutter pub get
+
+      - name: Build Release APK
+        run: flutter build apk --release --no-tree-shake-icons
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LuxuryGifts-APK
+          path: build/app/outputs/flutter-apk/app-release.apk
